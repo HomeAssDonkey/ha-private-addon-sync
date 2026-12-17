@@ -2,7 +2,7 @@ name: Private Add-on Sync
 version: "0.2.0"
 slug: private_addon_sync
 description: Install add-ons from private GitHub repos, and review and merge their pull requests from the sidebar.
-url: https://github.com/A7QG59F2/ha-private-addon-sync
+url: https://github.com/HomeAssDonkey/ha-private-addon-sync
 arch:
   - aarch64
   - amd64

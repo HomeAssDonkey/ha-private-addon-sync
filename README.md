@@ -7,7 +7,7 @@ approve, merge or close their pull requests and pull updates on demand.
 ## Install
 
 1. Settings → Add-ons → Add-on store → ⋮ → Repositories, add
-   `https://github.com/A7QG59F2/ha-private-addon-sync`.
+   `https://github.com/HomeAssDonkey/ha-private-addon-sync`.
 2. Install **Private Add-on Sync**, set `github_token` and `repositories`,
    then start it.
 3. Your private add-ons appear under **Local add-ons**, and **Add-on Sync**
