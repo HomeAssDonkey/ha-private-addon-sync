@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The pull request rules in `CLAUDE.md` are now the same in all of Adam's repos: every PR aims at `main`, stays a draft until it is done and tested, and goes back to draft (with a comment saying why) before it is changed. So: merge only PRs that aren't drafts. Nothing in the project itself changed.
+  After merging: nothing to do.
 - **The repository moved to the `HomeAssDonkey` GitHub organisation.** Links, clone addresses and add-on repository addresses in this repo now use `HomeAssDonkey/…` instead of `A7QG59F2/…`. The old addresses still redirect, so nothing breaks in the meantime.
   After merging: in Home Assistant, replace the old add-on repository address with `https://github.com/HomeAssDonkey/ha-private-addon-sync`, then reload the store.
 
