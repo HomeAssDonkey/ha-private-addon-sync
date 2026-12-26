@@ -9,6 +9,21 @@
 - **The repository moved to the `HomeAssDonkey` GitHub organisation.** Links, clone addresses and add-on repository addresses in this repo now use `HomeAssDonkey/…` instead of `A7QG59F2/…`. The old addresses still redirect, so nothing breaks in the meantime.
   After merging: in Home Assistant, replace the old add-on repository address with `https://github.com/HomeAssDonkey/ha-private-addon-sync`, then reload the store.
 
+## 0.3.0
+
+- **`your-org/*` syncs every repo with an app in it**, private or public,
+  including ones added later. New `exclude` setting for repos to leave out.
+  After merging: update Private Add-on Sync, set `repositories` to one entry,
+  `your-org/*`, and add anything you don't want to `exclude`. The token needs
+  resource owner `your-org` and **All repositories**.
+- **Repos the app store already has are skipped**, so an app added with a token
+  in its address doesn't show up twice. This also applies to repos listed one by
+  one, unless this add-on already synced them.
+  After merging: nothing.
+- Synced apps keep updating after their repo is renamed or moved to another
+  owner. Before, they were skipped as "already installed from" the old name.
+  After merging: nothing.
+
 ## 0.2.0
 
 - New **Add-on Sync** sidebar panel: see each repo's open pull requests with

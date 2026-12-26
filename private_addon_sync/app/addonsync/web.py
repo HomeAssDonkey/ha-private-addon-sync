@@ -11,6 +11,7 @@ import aiohttp
 from aiohttp import web
 
 from .github import GitHub, GitHubError
+from .resolve import Resolver
 from .sync import Syncer
 
 log = logging.getLogger(__name__)
@@ -21,16 +22,13 @@ INGRESS_IP = "172.30.32.2"
 OPTIONS = web.AppKey("options", dict)
 SYNCER = web.AppKey("syncer", Syncer)
 GH = web.AppKey("github", GitHub)
+RESOLVER = web.AppKey("resolver", Resolver)
 
 
-def _repos(app: web.Application) -> list[dict]:
-    return app[OPTIONS].get("repositories") or []
-
-
-def _configured(request: web.Request) -> dict:
-    """The configured entry for the {owner}/{name} in the URL; 404 for anything else."""
+async def _configured(request: web.Request) -> dict:
+    """The configured or found entry for the {owner}/{name} in the URL; 404 for anything else."""
     repo = f"{request.match_info['owner']}/{request.match_info['name']}"
-    for entry in _repos(request.app):
+    for entry in await request.app[RESOLVER].ready():
         if entry["repo"].lower() == repo.lower():
             return entry
     raise web.HTTPNotFound(text='{"error": "That repository is not configured."}', content_type="application/json")
@@ -61,6 +59,8 @@ async def repo_status(app: web.Application, entry: dict) -> dict:
         "addons": record.get("addons", []),
         "skipped": record.get("skipped", []),
         "sync_error": record.get("error"),
+        "blocked": entry.get("blocked"),
+        "discovered": bool(entry.get("discovered")),
         "remote_sha": None,
         "pulls": [],
         "github_error": None,
@@ -89,14 +89,22 @@ async def get_state(request: web.Request) -> web.Response:
             login = await app[GH].login()
         except (GitHubError, aiohttp.ClientError) as err:
             login_error = getattr(err, "message", None) or str(err)
-    repos = await asyncio.gather(*(repo_status(app, e) for e in _repos(app)))
+    resolver = app[RESOLVER]
+    entries = await resolver.refresh() if app[OPTIONS].get("github_token") else resolver.explicit
+    repos = await asyncio.gather(*(repo_status(app, e) for e in entries))
     return web.json_response(
-        {"login": login, "login_error": login_error, "syncing": app[SYNCER].busy, "repos": repos}
+        {
+            "login": login,
+            "login_error": login_error,
+            "discovery_errors": resolver.errors,
+            "syncing": app[SYNCER].busy,
+            "repos": repos,
+        }
     )
 
 
 async def get_pull(request: web.Request) -> web.Response:
-    repo = _configured(request)["repo"]
+    repo = (await _configured(request))["repo"]
     number = int(request.match_info["number"])
     gh = request.app[GH]
     pr, files = await asyncio.gather(gh.pull(repo, number), gh.pull_files(repo, number))
@@ -144,14 +152,14 @@ async def _body(request: web.Request) -> dict:
 
 
 async def approve_pull(request: web.Request) -> web.Response:
-    repo = _configured(request)["repo"]
+    repo = (await _configured(request))["repo"]
     body = await _body(request)
     await request.app[GH].approve(repo, int(request.match_info["number"]), str(body.get("body") or ""))
     return web.json_response({"ok": True})
 
 
 async def merge_pull(request: web.Request) -> web.Response:
-    repo = _configured(request)["repo"]
+    repo = (await _configured(request))["repo"]
     body = await _body(request)
     method = body.get("method", "merge")
     if method not in ("merge", "squash", "rebase"):
@@ -161,7 +169,7 @@ async def merge_pull(request: web.Request) -> web.Response:
 
 
 async def close_pull(request: web.Request) -> web.Response:
-    repo = _configured(request)["repo"]
+    repo = (await _configured(request))["repo"]
     await request.app[GH].close(repo, int(request.match_info["number"]))
     return web.json_response({"ok": True})
 
@@ -169,7 +177,7 @@ async def close_pull(request: web.Request) -> web.Response:
 async def post_sync(request: web.Request) -> web.Response:
     body = await _body(request)
     wanted = body.get("repos")
-    entries = _repos(request.app)
+    entries = await request.app[RESOLVER].refresh()
     if wanted is not None:
         if not isinstance(wanted, list):
             raise web.HTTPBadRequest(text='{"error": "repos must be a list."}', content_type="application/json")
@@ -209,6 +217,7 @@ def create_app(
     api: str = "https://api.github.com",
     remote_base: str = "https://github.com",
     supervisor_token: str | None = None,
+    supervisor_api: str = "http://supervisor",
     ingress_only: bool = False,
     background_sync: bool = True,
 ) -> web.Application:
@@ -226,23 +235,39 @@ def create_app(
             log.info("Reloading the add-on store.")
             try:
                 async with session.post(
-                    "http://supervisor/store/reload", headers={"Authorization": f"Bearer {supervisor_token}"}
+                    f"{supervisor_api}/store/reload", headers={"Authorization": f"Bearer {supervisor_token}"}
                 ) as resp:
                     if resp.status >= 400:
                         log.warning("Store reload failed (%s); use Check for updates in the store.", resp.status)
             except aiohttp.ClientError as err:
                 log.warning("Store reload failed (%s); use Check for updates in the store.", err)
 
+        async def store_sources() -> list[str]:
+            """Addresses of every repository in the app store. They can hold tokens: never log them."""
+            if not supervisor_token:
+                return []
+            async with session.get(
+                f"{supervisor_api}/store",
+                headers={"Authorization": f"Bearer {supervisor_token}"},
+                raise_for_status=True,
+            ) as resp:
+                data = (await resp.json())["data"]
+            return [r.get("source") or "" for r in data["repositories"]]
+
         app[GH] = GitHub(session, token, api)
         app[SYNCER] = Syncer(
             token, data_dir / "repos", addons_dir, data_dir / "state.json", remote_base, reload_store
         )
+        app[RESOLVER] = Resolver(options, app[GH], app[SYNCER], store_sources)
 
         async def loop() -> None:
             interval = int(options.get("sync_interval_minutes", 60))
             while True:
-                if token and _repos(app):
-                    await app[SYNCER].sync(_repos(app))
+                if token:
+                    try:
+                        await app[SYNCER].sync(await app[RESOLVER].refresh())
+                    except Exception:  # noqa: BLE001 - keep the schedule going
+                        log.exception("Sync failed; trying again next time.")
                 if interval <= 0:
                     return
                 await asyncio.sleep(interval * 60)
