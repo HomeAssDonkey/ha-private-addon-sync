@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from typing import Any
+from urllib.parse import quote
 
 import aiohttp
 
@@ -43,6 +45,42 @@ class GitHub:
 
     async def repo(self, repo: str) -> dict:
         return await self._request("GET", f"/repos/{repo}")
+
+    async def _pages(self, path: str, **params: str) -> list[dict]:
+        items: list[dict] = []
+        page = 1
+        while True:
+            batch = await self._request("GET", path, params={**params, "per_page": "100", "page": str(page)})
+            items += batch
+            if len(batch) < 100:
+                return items
+            page += 1
+
+    async def owner_repos(self, owner: str) -> list[dict]:
+        """Every repo of an organization or user that the token can see."""
+        try:
+            repos = await self._pages(f"/orgs/{owner}/repos", type="all")
+        except GitHubError as err:
+            if err.status != 404:
+                raise
+            if (await self.login()).lower() == owner.lower():
+                repos = await self._pages("/user/repos", affiliation="owner")
+            else:
+                repos = await self._pages(f"/users/{owner}/repos")
+        return [r for r in repos if r["full_name"].split("/", 1)[0].lower() == owner.lower()]
+
+    async def file_paths(self, repo: str, ref: str) -> list[str]:
+        try:
+            tree = await self._request("GET", f"/repos/{repo}/git/trees/{ref}", params={"recursive": "1"})
+        except GitHubError as err:
+            if err.status == 409:  # the repo is empty
+                return []
+            raise
+        return [f["path"] for f in tree["tree"] if f["type"] == "blob"]
+
+    async def file_text(self, repo: str, path: str, ref: str) -> str:
+        data = await self._request("GET", f"/repos/{repo}/contents/{quote(path)}", params={"ref": ref})
+        return base64.b64decode(data.get("content") or "").decode(errors="replace")
 
     async def head_sha(self, repo: str, ref: str) -> str:
         return (await self._request("GET", f"/repos/{repo}/commits/{ref}"))["sha"]
