@@ -79,6 +79,7 @@ async function withBusy(buttons, work) {
 /* ---------- Repository list ---------- */
 
 function repoStatus(r) {
+  if (r.blocked) return el("span", { class: "chip" }, "Not synced");
   if (r.sync_error) return el("span", { class: "chip err" }, "Sync failed");
   if (!r.installed_sha) return el("span", { class: "chip warn" }, "Not pulled yet");
   if (r.remote_sha && r.remote_sha !== r.installed_sha) return el("span", { class: "chip warn" }, "Update available");
@@ -98,27 +99,30 @@ function renderRepos() {
   $("loading").hidden = true;
 
   const banner = $("banner");
-  banner.hidden = !state.login_error;
-  banner.textContent = state.login_error ? `GitHub: ${state.login_error}` : "";
+  const problems = [state.login_error, ...(state.discovery_errors || [])].filter(Boolean);
+  banner.hidden = !problems.length;
+  banner.textContent = problems.length ? `GitHub: ${problems.join(" · ")}` : "";
   $("login").textContent = state.login ? `Signed in as ${state.login}` : "";
 
   if (!state.repos.length) {
-    box.append(el("p", { class: "muted center" }, "No repositories configured. Add them under the add-on's Configuration tab."));
+    box.append(el("p", { class: "muted center" }, "No repositories with apps found. Set them under the add-on's Configuration tab."));
   }
 
   for (const r of state.repos) {
     const checkbox = el("input", {
       type: "checkbox",
       "aria-label": `Select ${r.repo}`,
+      disabled: Boolean(r.blocked),
       onchange: (e) => { e.target.checked ? selected.add(r.repo) : selected.delete(r.repo); updatePullButton(); },
     });
+    if (r.blocked) selected.delete(r.repo);
     checkbox.checked = selected.has(r.repo);
 
     const installed = r.addons.length ? r.addons.join(", ") : "no add-ons yet";
-    const meta = [`Installed: ${installed}`];
+    const meta = r.blocked ? [`Skipped: ${r.blocked}`] : [`Installed: ${installed}`];
     if (r.installed_sha) meta.push(`at ${short(r.installed_sha)}`);
-    meta.push(`pulled ${ago(r.synced_at)}`);
-    if (r.remote_sha && r.remote_sha !== r.installed_sha) meta.push(`GitHub has ${short(r.remote_sha)}`);
+    if (!r.blocked) meta.push(`pulled ${ago(r.synced_at)}`);
+    if (!r.blocked && r.remote_sha && r.remote_sha !== r.installed_sha) meta.push(`GitHub has ${short(r.remote_sha)}`);
 
     const card = el("section", { class: "card" },
       el("div", { class: "repo-head" },
@@ -247,7 +251,7 @@ function renderPull(pr) {
     el("option", { value: "rebase" }, "Rebase and merge"),
   );
   const tracked = state && state.repos.find((r) => r.repo.toLowerCase() === pr.repo.toLowerCase());
-  const pullsTracked = tracked && tracked.branch === pr.base;
+  const pullsTracked = tracked && !tracked.blocked && tracked.branch === pr.base;
   const pullAfter = el("input", { type: "checkbox" });
   pullAfter.checked = Boolean(pullsTracked);
   const merge = el("button", { class: "btn primary" }, "Merge");
@@ -297,7 +301,7 @@ function renderPull(pr) {
   if (pr.is_own) hints.push("You opened this pull request, so GitHub won't let you approve it; you can still merge it.");
   if (pr.draft) hints.push("This is a draft. Mark it ready for review on GitHub before merging.");
   if (pr.mergeable === false) hints.push("GitHub reports merge conflicts. Resolve them on GitHub before merging.");
-  if (!pullsTracked && tracked) hints.push(`This merges into ${pr.base}, but the add-on pulls ${tracked.branch}.`);
+  if (!pullsTracked && tracked && !tracked.blocked) hints.push(`This merges into ${pr.base}, but the add-on pulls ${tracked.branch}.`);
 
   view.replaceChildren(
     el("section", { class: "card" },
@@ -316,7 +320,7 @@ function renderPull(pr) {
         approve,
         el("span", { class: "spacer" }),
         method,
-        tracked ? el("label", {}, pullAfter, "Pull after merge") : null,
+        tracked && !tracked.blocked ? el("label", {}, pullAfter, "Pull after merge") : null,
         merge,
         close,
         hints.length ? el("div", { class: "hint" }, hints.join(" ")) : null,

@@ -1,5 +1,5 @@
 name: Private Add-on Sync
-version: "0.2.0"
+version: "0.3.0"
 slug: private_addon_sync
 description: Install add-ons from private GitHub repos, and review and merge their pull requests from the sidebar.
 url: https://github.com/HomeAssDonkey/ha-private-addon-sync
@@ -21,10 +21,13 @@ map:
 options:
   github_token: ""
   repositories: []
+  exclude: []
   sync_interval_minutes: 60
 schema:
   github_token: password
   repositories:
-    - repo: match(^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$)
+    - repo: match(^[A-Za-z0-9_.-]+/([A-Za-z0-9_.-]+|[*])$)
       branch: str?
+  exclude:
+    - match(^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)?$)?
   sync_interval_minutes: int(0,1440)

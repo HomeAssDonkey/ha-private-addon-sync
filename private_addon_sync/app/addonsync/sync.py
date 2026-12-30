@@ -8,6 +8,7 @@ import filecmp
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import time
@@ -22,6 +23,14 @@ CONFIG_NAMES = ("config.yaml", "config.yml", "config.json")
 
 class GitError(Exception):
     pass
+
+
+def looks_like_app(text: str) -> bool:
+    """True if a config file's text has the keys every Home Assistant app needs."""
+    return all(
+        re.search(rf'^{key}\s*:|"{key}"\s*:', text, re.M)
+        for key in ("name", "version", "slug", "description")
+    )
 
 
 def _force_remove(func, path, _exc):
@@ -76,6 +85,7 @@ class Syncer:
         self.remote_base = remote_base.rstrip("/")
         self.reload_store = reload_store
         self._lock = asyncio.Lock()
+        self.aliases: dict[str, str] = {}  # old repo name -> current one, both lowercase
         self.state: dict[str, dict] = {}
         if state_file.is_file():
             try:
@@ -133,20 +143,36 @@ class Syncer:
             await self._git(*args, f"{self.remote_base}/{repo}.git", str(path))
         return await self._git("-C", str(path), "rev-parse", "HEAD")
 
-    def find_addons(self, repo: str) -> list[tuple[str, Path]]:
-        """Add-on folders in the cached repo: the root, or any top-level directory."""
+    def managed(self) -> set[str]:
+        """Repos (lowercase) that already have a synced folder in /addons."""
+        if not self.addons_dir.is_dir():
+            return set()
+        return {m.read_text().strip().lower() for m in self.addons_dir.glob(f"*/{MARKER}")}
+
+    def _same_repo(self, owner: str, repo: str) -> bool:
+        owner, repo = owner.lower(), repo.lower()
+        return self.aliases.get(owner, owner) == self.aliases.get(repo, repo)
+
+    def find_addons(self, repo: str, strict: bool = False) -> list[tuple[str, Path]]:
+        """Add-on folders in the cached repo: the root, or any top-level directory.
+
+        strict leaves out folders whose config file isn't a Home Assistant app's.
+        """
         root = self.repo_dir(repo)
         candidates = [root, *sorted(p for p in root.iterdir() if p.is_dir() and p.name != ".git")]
         found = []
         for folder in candidates:
-            if any((folder / name).is_file() for name in CONFIG_NAMES):
+            configs = [folder / name for name in CONFIG_NAMES if (folder / name).is_file()]
+            if strict:
+                configs = [c for c in configs if looks_like_app(c.read_text(errors="replace"))]
+            if configs:
                 found.append((repo.split("/", 1)[1] if folder == root else folder.name, folder))
         return found
 
-    def install(self, repo: str) -> tuple[bool, list[str], list[str]]:
+    def install(self, repo: str, strict: bool = False) -> tuple[bool, list[str], list[str]]:
         """Mirror repo's add-ons into /addons. Returns (changed, installed, skipped)."""
         changed, installed, skipped = False, [], []
-        for name, src in self.find_addons(repo):
+        for name, src in self.find_addons(repo, strict):
             dest = self.addons_dir / name
             marker = dest / MARKER
             if dest.exists():
@@ -159,7 +185,7 @@ class Syncer:
                     skipped.append(f"{name}: a folder with this name already exists in /addons")
                     continue
                 owner = marker.read_text().strip()
-                if owner != repo:
+                if not self._same_repo(owner, repo):
                     log.warning("%s is managed from %s; skipping duplicate %s:%s", dest, owner, repo, name)
                     skipped.append(f"{name}: already installed from {owner}")
                     continue
@@ -171,16 +197,21 @@ class Syncer:
         return changed, installed, skipped
 
     async def sync(self, repos: list[dict]) -> dict[str, dict]:
-        """Fetch and install each {repo, branch}. Reloads the store if anything changed."""
+        """Fetch and install each {repo, branch}, except blocked ones. Reloads the store if anything changed."""
         async with self._lock:
             results: dict[str, dict] = {}
             any_changed = False
             for entry in repos:
                 repo, branch = entry["repo"], entry.get("branch") or ""
+                if entry.get("blocked"):
+                    results[repo] = {"ok": True, "changed": False, "addons": [], "skipped": [entry["blocked"]]}
+                    continue
                 record = self.state.setdefault(repo, {})
                 try:
                     sha = await self.fetch(repo, branch)
-                    changed, installed, skipped = await asyncio.to_thread(self.install, repo)
+                    changed, installed, skipped = await asyncio.to_thread(
+                        self.install, repo, bool(entry.get("discovered"))
+                    )
                 except (GitError, OSError) as err:
                     log.error("Could not sync %s: %s", repo, err)
                     record["error"] = str(err)
